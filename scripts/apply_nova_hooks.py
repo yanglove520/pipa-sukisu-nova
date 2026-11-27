@@ -101,28 +101,62 @@ def verify_existing_hooks(kernel_dir: Path) -> None:
 
 
 def patch_nova_419_compat(kernel_dir: Path) -> None:
-    """修复 SukiSU Nova builtin 分支在 Linux 4.19 下的头文件兼容性（如 <linux/static_call.h>）。"""
-    includes_h = kernel_dir / "drivers" / "kernelsu" / "kernel_includes.h"
-    if not includes_h.is_file():
-        raise FileNotFoundError(f"未找到文件：{includes_h}（请确认已先运行 SukiSU Nova setup.sh）")
+    """修复 SukiSU Nova builtin 分支在 Linux 4.19 + CONFIG_CC_WERROR 下的全部兼容问题。"""
+    ksu_dir = kernel_dir / "drivers" / "kernelsu"
+    if not ksu_dir.is_dir():
+        raise FileNotFoundError(f"未找到目录：{ksu_dir}（请确认已先运行 SukiSU Nova setup.sh）")
 
+    # 1. kernel_includes.h: 为 Linux 5.10+ 才有的 <linux/static_call.h> 增加版本条件保护
+    includes_h = ksu_dir / "kernel_includes.h"
     content = includes_h.read_text(encoding="utf-8")
     guarded_block = (
         "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n"
         "#include <linux/static_call.h>\n"
         "#endif"
     )
-    if guarded_block in content:
-        print("[OK] kernel_includes.h 的 static_call.h 版本保护已存在，跳过。")
-        return
-
-    raw_line = "#include <linux/static_call.h>"
-    if raw_line in content:
-        content = content.replace(raw_line, guarded_block, 1)
+    if guarded_block not in content and "#include <linux/static_call.h>" in content:
+        content = content.replace("#include <linux/static_call.h>", guarded_block, 1)
         includes_h.write_text(content, encoding="utf-8")
-        print("[OK] 已为 kernel_includes.h 中的 <linux/static_call.h> 添加 >= 5.10 版本条件保护。")
-    else:
-        print("[INFO] kernel_includes.h 未包含无条件 <linux/static_call.h>，无需修改。")
+        print("[OK] 已为 kernel_includes.h 中的 <linux/static_call.h> 添加 >= 5.10 保护。")
+
+    # 2. preinit/common/preinit.h: 防止与 Makefile 传入的 -DKSU_NO_PREINIT 触发宏重定义错误
+    preinit_h = ksu_dir / "preinit" / "common" / "preinit.h"
+    if preinit_h.is_file():
+        p_text = preinit_h.read_text(encoding="utf-8")
+        old_preinit = (
+            "#if !defined(CONFIG_ARM64) || !defined(KSU_CAN_USE_JUMP_LABEL)\n"
+            "#define KSU_NO_PREINIT\n"
+            "#endif"
+        )
+        new_preinit = (
+            "#if !defined(CONFIG_ARM64) || !defined(KSU_CAN_USE_JUMP_LABEL)\n"
+            "#ifndef KSU_NO_PREINIT\n"
+            "#define KSU_NO_PREINIT\n"
+            "#endif\n"
+            "#endif"
+        )
+        if old_preinit in p_text:
+            preinit_h.write_text(p_text.replace(old_preinit, new_preinit, 1), encoding="utf-8")
+            print("[OK] 已为 preinit/common/preinit.h 的 KSU_NO_PREINIT 宏添加重复定义保护。")
+
+    # 3. extension/kpm/kpm.c: Linux 4.19 的 access_ok 为 3 参数宏，改用内置的 ksu_access_ok 兼容宏
+    kpm_c = ksu_dir / "extension" / "kpm" / "kpm.c"
+    if kpm_c.is_file():
+        k_text = kpm_c.read_text(encoding="utf-8")
+        if "if (!access_ok(" in k_text:
+            k_text = k_text.replace("if (!access_ok(", "if (!ksu_access_ok(")
+            kpm_c.write_text(k_text, encoding="utf-8")
+            print("[OK] 已将 extension/kpm/kpm.c 中的 2 参数 access_ok 替换为 ksu_access_ok。")
+
+    # 4. Makefile: 放宽 CONFIG_CC_WERROR 下 4.19 条件编译产生的未使用变量警告（如 rules.c 中的 pol/old_pol）
+    ksu_mk = ksu_dir / "Makefile"
+    if ksu_mk.is_file():
+        mk_text = ksu_mk.read_text(encoding="utf-8")
+        extra_flags = "ccflags-y += -Wno-unused-variable -Wno-macro-redefined"
+        if extra_flags not in mk_text:
+            mk_text = mk_text.rstrip() + "\n" + extra_flags + "\n"
+            ksu_mk.write_text(mk_text, encoding="utf-8")
+            print("[OK] 已向 drivers/kernelsu/Makefile 追加 -Wno-unused-variable -Wno-macro-redefined。")
 
 
 def main() -> int:
