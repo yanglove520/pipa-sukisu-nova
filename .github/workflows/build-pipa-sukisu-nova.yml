@@ -8,6 +8,11 @@ on:
         required: true
         default: "builtin"
         type: string
+      enable_susfs:
+        description: "实验性：启用精简核心版 SUSFS v2.4.0（SUS_MOUNT / SPOOF_UNAME / SPOOF_CMDLINE / HIDE_SYMBOLS）"
+        required: true
+        default: true
+        type: boolean
       enable_kpm:
         description: "启用 KPM (KernelPatch Module) 并自动打 patch_linux 补丁"
         required: true
@@ -71,14 +76,22 @@ jobs:
           git clone --depth=1 -b kona --single-branch \
             https://github.com/liyafe1997/AnyKernel3.git anykernel
 
-      - name: 集成 SukiSU Nova (builtin) 并注入 4.19 所需钩子
+      - name: 集成 SukiSU Nova (builtin)、4.19 钩子与实验性 SUSFS v2.4.0
         run: |
           cd kernel_src
           # 拉取 SukiSU Nova 官方 builtin 分支源码并挂载至 drivers/kernelsu
           curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/builtin/kernel/setup.sh" \
             | bash -s "${{ inputs.nova_ref }}"
-          # 注入 kernel/reboot.c 的 ksu_handle_sys_reboot 钩子并校验全部 7 处钩子
+          # 注入 kernel/reboot.c 的 ksu_handle_sys_reboot 钩子并修复 4.19 兼容性
           python3 "${GITHUB_WORKSPACE}/scripts/apply_nova_hooks.py" "${GITHUB_WORKSPACE}/kernel_src"
+
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            echo "[INFO] 正在拉取官方 simonpunk/susfs4ksu (gki-android12-5.10 / v2.4.0) 源码并执行 4.19 核心移植..."
+            git clone --depth=1 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git "${GITHUB_WORKSPACE}/susfs4ksu"
+            python3 "${GITHUB_WORKSPACE}/scripts/apply_susfs_v2_419.py" \
+              "${GITHUB_WORKSPACE}/kernel_src" \
+              "${GITHUB_WORKSPACE}/susfs4ksu/kernel_patches"
+          fi
 
       - name: 应用 MIUI / HyperOS 显示 DTS 修正与编译配置
         run: |
@@ -89,7 +102,11 @@ jobs:
           echo "BUILD_DATE=$(date +'%Y%m%d_%H%M%S')" >> "$GITHUB_ENV"
 
           # 写入可读的本地版本后缀，方便在「设置 -> 全部参数 -> 内核版本」确认刷入成功
-          sed -i "s/-perf/-Nova-$(date +%Y%m%d)-${GIT_COMMIT_ID}/g" arch/arm64/configs/pipa_defconfig
+          VER_SUFFIX="Nova"
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            VER_SUFFIX="NovaSUSFS"
+          fi
+          sed -i "s/-perf/-${VER_SUFFIX}-$(date +%Y%m%d)-${GIT_COMMIT_ID}/g" arch/arm64/configs/pipa_defconfig
 
           # 同步 liyafe1997 build.sh 中的 MIUI/HyperOS 屏幕与刷新率 DTS 修正
           dts_source=arch/arm64/boot/dts/vendor/qcom
@@ -101,24 +118,50 @@ jobs:
           MAKE_ARGS="ARCH=arm64 SUBARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu-"
           make $MAKE_ARGS pipa_defconfig
 
-          # 1) 启用 SukiSU Nova 核心；关闭不兼容的旧版 SUSFS v1.5.7 开关，防止与 Nova v3 冲突
-          scripts/config --file out/.config \
-            -e KSU \
-            -e KSU_FEATURE_ADBROOT \
-            -d KSU_DEBUG \
-            -d KSU_SUSFS \
-            -d KSU_SUSFS_SUS_PATH \
-            -d KSU_SUSFS_SUS_MOUNT \
-            -d KSU_SUSFS_SUS_KSTAT \
-            -d KSU_SUSFS_SPOOF_UNAME \
-            -d KSU_SUSFS_ENABLE_LOG \
-            -d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-            -d KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            -d KSU_SUSFS_OPEN_REDIRECT \
-            -d KSU_SUSFS_SUS_MAP \
-            -d KSU_SUSFS_PRIORITY_UID_FILTER \
-            -e KALLSYMS \
-            -e KALLSYMS_ALL
+          # 1) 启用 SukiSU Nova 核心；按需启用精简稳定核心版 SUSFS v2.4.0
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            scripts/config --file out/.config \
+              -e KSU \
+              -e KSU_FEATURE_ADBROOT \
+              -d KSU_DEBUG \
+              -e KSU_SUSFS \
+              -e KSU_SUSFS_SUS_MOUNT \
+              -e KSU_SUSFS_SPOOF_UNAME \
+              -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              -e KSU_SUSFS_ENABLE_LOG \
+              -d KSU_SUSFS_SUS_PATH \
+              -d KSU_SUSFS_SUS_KSTAT \
+              -d KSU_SUSFS_OPEN_REDIRECT \
+              -d KSU_SUSFS_SUS_MAP \
+              -d KSU_SUSFS_PRIORITY_UID_FILTER \
+              -d KSU_SUSFS_SUS_OVERLAYFS \
+              -d KSU_SUSFS_TRY_UMOUNT \
+              -d KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+              -d KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
+              -d KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
+              -d KSU_SUSFS_SUS_SU \
+              -e KALLSYMS \
+              -e KALLSYMS_ALL
+          else
+            scripts/config --file out/.config \
+              -e KSU \
+              -e KSU_FEATURE_ADBROOT \
+              -d KSU_DEBUG \
+              -d KSU_SUSFS \
+              -d KSU_SUSFS_SUS_PATH \
+              -d KSU_SUSFS_SUS_MOUNT \
+              -d KSU_SUSFS_SUS_KSTAT \
+              -d KSU_SUSFS_SPOOF_UNAME \
+              -d KSU_SUSFS_ENABLE_LOG \
+              -d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              -d KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              -d KSU_SUSFS_OPEN_REDIRECT \
+              -d KSU_SUSFS_SUS_MAP \
+              -d KSU_SUSFS_PRIORITY_UID_FILTER \
+              -e KALLSYMS \
+              -e KALLSYMS_ALL
+          fi
 
           # 2) 按需启用 KPM (KernelPatch Module)
           if [ "${{ inputs.enable_kpm }}" = "true" ]; then
@@ -191,8 +234,12 @@ jobs:
           if [ "${{ inputs.enable_kpm }}" = "true" ]; then
             KPM_TAG="KPM"
           fi
+          SUSFS_TAG=""
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            SUSFS_TAG="_SUSFSv240"
+          fi
 
-          ZIP_NAME="Kernel_HyperOS_pipa_SukiSU-Nova_${KPM_TAG}_${BUILD_DATE}_anykernel3_${GIT_COMMIT_ID}.zip"
+          ZIP_NAME="Kernel_HyperOS_pipa_SukiSU-Nova${SUSFS_TAG}_${KPM_TAG}_${BUILD_DATE}_anykernel3_${GIT_COMMIT_ID}.zip"
           cd anykernel
           zip -r9 "${GITHUB_WORKSPACE}/dist/${ZIP_NAME}" ./* -x .git .gitignore out/ ./*.zip
           cd "${GITHUB_WORKSPACE}/dist"
