@@ -318,6 +318,7 @@ def patch_fs_stat(kernel_dir: Path) -> None:
 
         ext_block = (
             "#ifdef CONFIG_KSU_SUSFS\n"
+            "extern int filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path, struct path *root);\n"
             "extern struct static_key_true ksu_su_compat_enabled;\n"
             "extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n"
             "extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);\n"
@@ -487,13 +488,18 @@ def patch_filename_lookup_and_sulog(kernel_dir: Path) -> None:
     if "filename_lookup(" not in ih_txt:
         internal_h.write_text(ih_txt.rstrip() + "\n" + decl + "\n", encoding="utf-8")
 
-    # 3. drivers/kernelsu/sulog/event.c: 4.19 无 strncpy_from_user_nofault，改用内置兼容函数 ksu_strncpy_from_user_nofault
+    # 3. drivers/kernelsu/sulog/event.c: 4.19 无 strncpy_from_user_nofault，统一替换为内置兼容函数 ksu_strncpy_from_user_nofault
     event_c = kernel_dir / "drivers" / "kernelsu" / "sulog" / "event.c"
     if event_c.is_file():
         e_txt = event_c.read_text(encoding="utf-8")
-        if "strncpy_from_user_nofault(" in e_txt and "ksu_strncpy_from_user_nofault(" not in e_txt:
-            e_txt = re.sub(r"(?<![a-zA-Z0-9_])strncpy_from_user_nofault\(", "ksu_strncpy_from_user_nofault(", e_txt)
-            event_c.write_text(e_txt, encoding="utf-8")
+        new_e_txt, n_sub = re.subn(
+            r"(?<![a-zA-Z0-9_])strncpy_from_user_nofault\(",
+            "ksu_strncpy_from_user_nofault(",
+            e_txt,
+        )
+        if n_sub > 0:
+            event_c.write_text(new_e_txt, encoding="utf-8")
+            print(f"[OK] 已将 sulog/event.c 中 {n_sub} 处裸 strncpy_from_user_nofault 替换为 ksu_strncpy_from_user_nofault。")
 
     print("[OK] 已导出 fs/namei.c::filename_lookup 并修复 sulog/event.c 的 4.19 兼容调用。")
 
