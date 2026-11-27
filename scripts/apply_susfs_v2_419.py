@@ -470,6 +470,34 @@ def patch_fs_notify_fdinfo_and_proc_fd_and_statfs(kernel_dir: Path) -> None:
     print("[OK] 已升级 fs/notify/fdinfo.c、fs/proc/fd.c、fs/statfs.c 至 SUSFS v2.4.0 宏。")
 
 
+def patch_filename_lookup_and_sulog(kernel_dir: Path) -> None:
+    """导出 4.19 fs/namei.c 的 filename_lookup 给 open.c/stat.c，并修复 sulog/event.c 的 4.19 strncpy 调用。"""
+    # 1. fs/namei.c: 取消 filename_lookup 的 static 修饰，与 Linux 5.10+ 一致
+    namei_c = kernel_dir / "fs" / "namei.c"
+    n_txt = namei_c.read_text(encoding="utf-8")
+    old_fn = "static int filename_lookup(int dfd, struct filename *name, unsigned flags,"
+    new_fn = "int filename_lookup(int dfd, struct filename *name, unsigned flags,"
+    if old_fn in n_txt:
+        namei_c.write_text(n_txt.replace(old_fn, new_fn, 1), encoding="utf-8")
+
+    # 2. fs/internal.h: 添加 filename_lookup 函数原型声明
+    internal_h = kernel_dir / "fs" / "internal.h"
+    ih_txt = internal_h.read_text(encoding="utf-8")
+    decl = "extern int filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path, struct path *root);"
+    if "filename_lookup(" not in ih_txt:
+        internal_h.write_text(ih_txt.rstrip() + "\n" + decl + "\n", encoding="utf-8")
+
+    # 3. drivers/kernelsu/sulog/event.c: 4.19 无 strncpy_from_user_nofault，改用内置兼容函数 ksu_strncpy_from_user_nofault
+    event_c = kernel_dir / "drivers" / "kernelsu" / "sulog" / "event.c"
+    if event_c.is_file():
+        e_txt = event_c.read_text(encoding="utf-8")
+        if "strncpy_from_user_nofault(" in e_txt and "ksu_strncpy_from_user_nofault(" not in e_txt:
+            e_txt = re.sub(r"(?<![a-zA-Z0-9_])strncpy_from_user_nofault\(", "ksu_strncpy_from_user_nofault(", e_txt)
+            event_c.write_text(e_txt, encoding="utf-8")
+
+    print("[OK] 已导出 fs/namei.c::filename_lookup 并修复 sulog/event.c 的 4.19 兼容调用。")
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(f"用法: {sys.argv[0]} <内核源码根目录> <susfs4ksu/kernel_patches 目录>")
@@ -489,6 +517,7 @@ def main() -> int:
     patch_fs_stat(kernel_dir)
     patch_fs_exec(kernel_dir)
     patch_fs_notify_fdinfo_and_proc_fd_and_statfs(kernel_dir)
+    patch_filename_lookup_and_sulog(kernel_dir)
     print("[OK] 全部 SUSFS v2.4.0 精简核心 4.19 移植补丁应用完毕！")
     return 0
 
