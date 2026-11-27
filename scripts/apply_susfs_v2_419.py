@@ -70,10 +70,10 @@ def patch_susfs_headers_and_core(kernel_dir: Path, susfs_src_dir: Path) -> None:
         )
         sus_h.write_text(h_txt, encoding="utf-8")
 
-    # 3. fs/Makefile: 为 susfs.o 放宽 4.19 下因关闭部分子项导致的未使用告警
+    # 3. fs/Makefile: 为 susfs.o 放宽 Proton Clang 13 兼容的告警选项（避免 4.19 关闭部分子项触发 Werror）
     fs_mk = kernel_dir / "fs" / "Makefile"
     mk_txt = fs_mk.read_text(encoding="utf-8")
-    extra_flag = "CFLAGS_susfs.o += -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable"
+    extra_flag = "CFLAGS_susfs.o += -Wno-unused-variable -Wno-unused-function -Wno-error"
     if extra_flag not in mk_txt:
         mk_txt = mk_txt.rstrip() + "\n" + extra_flag + "\n"
         fs_mk.write_text(mk_txt, encoding="utf-8")
