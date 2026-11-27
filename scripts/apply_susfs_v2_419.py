@@ -36,9 +36,15 @@ def patch_susfs_headers_and_core(kernel_dir: Path, susfs_src_dir: Path) -> None:
         if obsolete.exists():
             obsolete.unlink()
 
-    # 1. susfs_def.h: 补充向后兼容别名，无缝复用 sm8250_mod 4.19 的 fs/namespace.c 挂载隐藏引擎
+    # 1. susfs_def.h: 补充 4.19 必需头文件（cred.h/sched.h/jump_label.h）与向后兼容别名
     def_h = kernel_dir / "include" / "linux" / "susfs_def.h"
     def_txt = def_h.read_text(encoding="utf-8")
+    if "<linux/cred.h>" not in def_txt:
+        def_txt = def_txt.replace(
+            "#include <linux/string.h>",
+            "#include <linux/string.h>\n#include <linux/cred.h>\n#include <linux/sched.h>\n#include <linux/jump_label.h>",
+            1,
+        )
     compat_aliases = (
         "\n/* 4.19 sm8250_mod 挂载隐藏向后兼容别名 */\n"
         "#ifndef DEFAULT_SUS_MNT_ID\n"
