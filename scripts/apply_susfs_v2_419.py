@@ -298,7 +298,7 @@ def patch_fs_open(kernel_dir: Path) -> None:
 
         ext_block = (
             "#ifdef CONFIG_KSU_SUSFS\n"
-            "extern struct static_key_true ksu_su_compat_enabled;\n"
+            "extern bool ksu_su_compat_enabled __read_mostly;\n"
             "extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n"
             "extern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode, int *__unused_flags);\n"
             "#endif\n\n"
@@ -314,7 +314,7 @@ def patch_fs_open(kernel_dir: Path) -> None:
             "#ifdef CONFIG_KSU_SUSFS\n"
             "\t{\n"
             "\t\tstruct filename *fname = getname_flags(filename, lookup_flags, NULL);\n"
-            "\t\tif (!likely(susfs_is_current_proc_no_su()) && static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\t\tif (!likely(susfs_is_current_proc_no_su()) && likely(ksu_su_compat_enabled)) {\n"
             "\t\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
             "\t\t\t\tksu_handle_faccessat(&dfd, &fname, &mode, NULL);\n"
             "\t\t}\n"
@@ -365,7 +365,7 @@ def patch_fs_stat(kernel_dir: Path) -> None:
         ext_block = (
             "#ifdef CONFIG_KSU_SUSFS\n"
             "extern int filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path, struct path *root);\n"
-            "extern struct static_key_true ksu_su_compat_enabled;\n"
+            "extern bool ksu_su_compat_enabled __read_mostly;\n"
             "extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n"
             "extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);\n"
             "#endif\n\n"
@@ -380,7 +380,7 @@ def patch_fs_stat(kernel_dir: Path) -> None:
             "#ifdef CONFIG_KSU_SUSFS\n"
             "\t{\n"
             "\t\tstruct filename *fname = getname_flags(filename, lookup_flags, NULL);\n"
-            "\t\tif (!likely(susfs_is_current_proc_no_su()) && static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\t\tif (!likely(susfs_is_current_proc_no_su()) && likely(ksu_su_compat_enabled)) {\n"
             "\t\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
             "\t\t\t\tksu_handle_stat(&dfd, &fname, &flags);\n"
             "\t\t}\n"
@@ -422,7 +422,7 @@ def patch_fs_exec(kernel_dir: Path) -> None:
 
         ext_block = (
             "#ifdef CONFIG_KSU_SUSFS\n"
-            "extern struct static_key_true ksu_su_compat_enabled;\n"
+            "extern bool ksu_su_compat_enabled __read_mostly;\n"
             "extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n"
             "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
             "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
@@ -440,7 +440,7 @@ def patch_fs_exec(kernel_dir: Path) -> None:
         decl_local = "\n#ifdef CONFIG_KSU_SUSFS\n\tbool is_su_session = false;\n#endif"
         pre_hook = (
             "\n#ifdef CONFIG_KSU_SUSFS\n"
-            "\tif (!file && !likely(susfs_is_current_proc_no_su()) && static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\tif (!file && !likely(susfs_is_current_proc_no_su()) && likely(ksu_su_compat_enabled)) {\n"
             "\t\tif (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted)) {\n"
             "\t\t\tis_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
             "\t\t} else {\n"
@@ -547,7 +547,16 @@ def patch_filename_lookup_and_sulog(kernel_dir: Path) -> None:
             event_c.write_text(new_e_txt, encoding="utf-8")
             print(f"[OK] 已将 sulog/event.c 中 {n_sub} 处裸 strncpy_from_user_nofault 替换为 ksu_strncpy_from_user_nofault。")
 
-    print("[OK] 已导出 fs/namei.c::filename_lookup 并修复 sulog/event.c 的 4.19 兼容调用。")
+    # 4. drivers/tty/pty.c: 开启 CONFIG_KSU_SUSFS 时 SukiSU Nova 不编译旧版 dead code ksu_handle_devpts，避免链接未定义
+    pty_c = kernel_dir / "drivers" / "tty" / "pty.c"
+    if pty_c.is_file():
+        p_txt = pty_c.read_text(encoding="utf-8")
+        if "#ifdef CONFIG_KSU\n" in p_txt and "ksu_handle_devpts" in p_txt:
+            p_txt = p_txt.replace("#ifdef CONFIG_KSU\n", "#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_SUSFS)\n")
+            pty_c.write_text(p_txt, encoding="utf-8")
+            print("[OK] 已屏蔽 drivers/tty/pty.c 在 CONFIG_KSU_SUSFS 下的旧 ksu_handle_devpts 引用。")
+
+    print("[OK] 已导出 fs/namei.c::filename_lookup 并修复 sulog/event.c 与 pty.c 的 4.19 兼容调用。")
 
 
 def main() -> int:
