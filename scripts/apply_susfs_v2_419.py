@@ -426,6 +426,50 @@ def patch_fs_exec(kernel_dir: Path) -> None:
     print("[OK] 已升级 fs/exec.c（__do_execve_file 对齐 SUSFS v2.4.0）。")
 
 
+def patch_fs_notify_fdinfo_and_proc_fd_and_statfs(kernel_dir: Path) -> None:
+    """升级 fs/notify/fdinfo.c、fs/proc/fd.c、fs/statfs.c 中旧 SUSFS v1.5.7 残留宏至 v2.4.0。"""
+    # 1. fs/notify/fdinfo.c: 仅在同时开启 SUS_MOUNT 和 SUS_KSTAT 时编译 kstat fdinfo 伪装分支
+    fdinfo_c = kernel_dir / "fs" / "notify" / "fdinfo.c"
+    txt = fdinfo_c.read_text(encoding="utf-8")
+    old_block = (
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+        "\t\tif (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&\n"
+        "\t\t\t\tunlikely(inode->i_state & INODE_STATE_SUS_KSTAT)) {"
+    )
+    new_block = (
+        "#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) && defined(CONFIG_KSU_SUSFS_SUS_KSTAT)\n"
+        "\t\tif (susfs_is_current_proc_umounted_app() &&\n"
+        "\t\t\t\tunlikely(inode->i_mapping && test_bit(AS_FLAGS_SUS_KSTAT, &inode->i_mapping->flags))) {"
+    )
+    if old_block in txt:
+        txt = txt.replace(old_block, new_block, 1)
+    elif "TASK_STRUCT_NON_ROOT_USER_APP_PROC" in txt:
+        raise RuntimeError("未能匹配 fs/notify/fdinfo.c 中的旧 SUSFS 宏")
+    fdinfo_c.write_text(txt, encoding="utf-8")
+
+    # 2. fs/proc/fd.c: 使用 susfs_is_current_proc_umounted_app() 替代旧 susfs_task_state
+    procfd_c = kernel_dir / "fs" / "proc" / "fd.c"
+    txt = procfd_c.read_text(encoding="utf-8")
+    old_pfd = "if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&"
+    if old_pfd in txt:
+        txt = txt.replace(old_pfd, "if (susfs_is_current_proc_umounted_app() &&")
+    procfd_c.write_text(txt, encoding="utf-8")
+
+    # 3. fs/statfs.c: 替换为 v2.4.0 的 susfs_is_current_proc_umounted_app() 与 AS_FLAGS_SUS_MOUNT
+    statfs_c = kernel_dir / "fs" / "statfs.c"
+    txt = statfs_c.read_text(encoding="utf-8")
+    txt = txt.replace(
+        "if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC))",
+        "if (susfs_is_current_proc_umounted_app())",
+    )
+    txt = txt.replace(
+        "if (unlikely(s->s_root->d_inode->i_state & INODE_STATE_SUS_MOUNT))",
+        "if (unlikely(s->s_root->d_inode->i_mapping && test_bit(AS_FLAGS_SUS_MOUNT, &s->s_root->d_inode->i_mapping->flags)))",
+    )
+    statfs_c.write_text(txt, encoding="utf-8")
+    print("[OK] 已升级 fs/notify/fdinfo.c、fs/proc/fd.c、fs/statfs.c 至 SUSFS v2.4.0 宏。")
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(f"用法: {sys.argv[0]} <内核源码根目录> <susfs4ksu/kernel_patches 目录>")
@@ -444,6 +488,7 @@ def main() -> int:
     patch_fs_open(kernel_dir)
     patch_fs_stat(kernel_dir)
     patch_fs_exec(kernel_dir)
+    patch_fs_notify_fdinfo_and_proc_fd_and_statfs(kernel_dir)
     print("[OK] 全部 SUSFS v2.4.0 精简核心 4.19 移植补丁应用完毕！")
     return 0
 
