@@ -1,0 +1,7 @@
+# 避免误将本地刷机包、镜像或工具推送到 GitHub 仓库
+files/
+tools/
+*.img
+*.zip
+*.apk
+__pycache__/
