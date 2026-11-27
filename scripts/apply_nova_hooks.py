@@ -100,6 +100,31 @@ def verify_existing_hooks(kernel_dir: Path) -> None:
     print("[OK] 全部 7 处 SukiSU Nova (builtin) 内核钩子校验通过。")
 
 
+def patch_nova_419_compat(kernel_dir: Path) -> None:
+    """修复 SukiSU Nova builtin 分支在 Linux 4.19 下的头文件兼容性（如 <linux/static_call.h>）。"""
+    includes_h = kernel_dir / "drivers" / "kernelsu" / "kernel_includes.h"
+    if not includes_h.is_file():
+        raise FileNotFoundError(f"未找到文件：{includes_h}（请确认已先运行 SukiSU Nova setup.sh）")
+
+    content = includes_h.read_text(encoding="utf-8")
+    guarded_block = (
+        "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n"
+        "#include <linux/static_call.h>\n"
+        "#endif"
+    )
+    if guarded_block in content:
+        print("[OK] kernel_includes.h 的 static_call.h 版本保护已存在，跳过。")
+        return
+
+    raw_line = "#include <linux/static_call.h>"
+    if raw_line in content:
+        content = content.replace(raw_line, guarded_block, 1)
+        includes_h.write_text(content, encoding="utf-8")
+        print("[OK] 已为 kernel_includes.h 中的 <linux/static_call.h> 添加 >= 5.10 版本条件保护。")
+    else:
+        print("[INFO] kernel_includes.h 未包含无条件 <linux/static_call.h>，无需修改。")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"用法: {sys.argv[0]} <内核源码根目录>")
@@ -111,6 +136,7 @@ def main() -> int:
         return 1
 
     patch_reboot_c(kernel_dir)
+    patch_nova_419_compat(kernel_dir)
     verify_existing_hooks(kernel_dir)
     return 0
 
