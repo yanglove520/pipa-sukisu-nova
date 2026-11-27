@@ -70,7 +70,47 @@ def patch_susfs_headers_and_core(kernel_dir: Path, susfs_src_dir: Path) -> None:
         )
         sus_h.write_text(h_txt, encoding="utf-8")
 
-    # 3. fs/Makefile: 为 susfs.o 放宽 Proton Clang 13 兼容的告警选项（避免 4.19 关闭部分子项触发 Werror）
+    # 3. fs/susfs.c: 适配 Linux 4.19 的 struct fsnotify_ops.handle_event（5.9+ 才改为 handle_inode_event）
+    sus_c = kernel_dir / "fs" / "susfs.c"
+    c_txt = sus_c.read_text(encoding="utf-8")
+    old_fsnotify = (
+        "static const struct fsnotify_ops fsnotify_ops = {\n"
+        "\t.handle_inode_event = susfs_handle_sdcard_inode_event,\n"
+        "};"
+    )
+    new_fsnotify = (
+        "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
+        "static int susfs_handle_sdcard_event(struct fsnotify_group *group,\n"
+        "\t\t\t\t     struct inode *inode, u32 mask,\n"
+        "\t\t\t\t     const void *data, int data_type,\n"
+        "\t\t\t\t     const unsigned char *file_name, u32 cookie,\n"
+        "\t\t\t\t     struct fsnotify_iter_info *iter_info)\n"
+        "{\n"
+        "\tif (!file_name || strcmp((const char *)file_name, \"Android\"))\n"
+        "\t\treturn 0;\n"
+        "\tif (test_and_set_bit(0, &sdcard_cleanup_scheduled))\n"
+        "\t\treturn 0;\n"
+        "\tSUSFS_LOGI(\"'%s' detected, mask: 0x%x\\n\", SDCARD_ANDROID_PATH, mask);\n"
+        "\tSUSFS_LOGI(\"deferring cleanup for 5 seconds\\n\");\n"
+        "\tqueue_delayed_work(system_unbound_wq, &sdcard_cleanup_dwork, 5 * HZ);\n"
+        "\treturn 0;\n"
+        "}\n"
+        "static const struct fsnotify_ops fsnotify_ops = {\n"
+        "\t.handle_event = susfs_handle_sdcard_event,\n"
+        "};\n"
+        "#else\n"
+        "static const struct fsnotify_ops fsnotify_ops = {\n"
+        "\t.handle_inode_event = susfs_handle_sdcard_inode_event,\n"
+        "};\n"
+        "#endif"
+    )
+    if old_fsnotify in c_txt:
+        c_txt = c_txt.replace(old_fsnotify, new_fsnotify, 1)
+        sus_c.write_text(c_txt, encoding="utf-8")
+    elif "susfs_handle_sdcard_event" not in c_txt:
+        raise RuntimeError("未能在 fs/susfs.c 匹配 fsnotify_ops.handle_inode_event")
+
+    # 4. fs/Makefile: 为 susfs.o 放宽 Proton Clang 13 兼容的告警选项（避免 4.19 关闭部分子项触发 Werror）
     fs_mk = kernel_dir / "fs" / "Makefile"
     mk_txt = fs_mk.read_text(encoding="utf-8")
     extra_flag = "CFLAGS_susfs.o += -Wno-unused-variable -Wno-unused-function -Wno-error"
